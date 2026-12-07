@@ -1,0 +1,14 @@
+{
+  "name": "qwen-shogi-review-experiment",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone shogi game review: parse KIF/KI2 records and find mistakes with the YaneuraOu WASM engine over USI",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "analyze": "node scripts/analyze-mistakes.cjs",
+    "verify": "node scripts/verify-moves.cjs"
+  }
+}
