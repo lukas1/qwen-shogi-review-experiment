@@ -28,13 +28,28 @@ node SKILL/scripts/analyze-mistakes.cjs RECORD --nodes=2000000 --player=COLOR --
 
 This analyzes every position of the game and prints the top losses for the
 user's color (suspect entries filtered). The full JSON contains every move
-with `evalBefore`, `evalAfter`, `loss`, `engineBest`, `enginePv`,
+with `evalBefore`, `evalAfter`, `loss`, `engineBest`, `engineBestText`
+(the engine's best move in Japanese notation), `enginePv`,
 `scoreRawBefore/After`, `sfenBefore`, `suspect`, `missedMate`.
 
 Use a deeper run only when the user asks for maximum accuracy or the game is
 short: `--depth=20` (no `--nodes`) takes ~30 min for a full game.
 
-### 3. Verify candidates before reporting (do not skip)
+### 3. Look at the position — with a tool, never by eye
+
+Do **not** decode `sfenBefore` by hand. SFEN digit runs, promoted `+R` pairs,
+and hands containing *captured enemy* pieces make eyeballing unreliable; every
+positional claim in a review should come from this:
+
+```sh
+node SKILL/scripts/show-position.cjs RECORD 77 85      # board + hands + move in notation
+node SKILL/scripts/show-position.cjs --sfen="<fen>"   # a bare position
+```
+
+It prints the board (file 9 left, rank 1 top, gote marked ＊), both hands read
+from the SFEN hand field, and the played move in Japanese notation.
+
+### 4. Verify candidates before reporting (do not skip)
 
 Shallow evals produce false positives, especially in wild positions. For each
 mistake you plan to report, re-check it deeper:
@@ -44,12 +59,34 @@ node SKILL/scripts/verify-moves.cjs RECORD PLY1 PLY2 --depth=22
 ```
 
 (or `--nodes=50000000 --depth=24` for a hard cap). It prints the score, best
-move, and PV for the position before and after each ply. A real mistake keeps
-its shape: `evalBefore` decent for the user, `evalAfter` clearly worse, and
-`engineBest` different from the played move. If the loss evaporates at the
-deeper budget, it was an artifact — do not report it as a mistake.
+move (in notation too), and PV for the position before and after each ply. A
+real mistake keeps its shape: `evalBefore` decent for the user, `evalAfter`
+clearly worse, and `engineBest` different from the played move. If the loss
+evaporates at the deeper budget, it was an artifact — do not report it as a
+mistake.
 
-### 4. Missed mates and wins
+Add `--multipv=N` to see **where the played move ranked**:
+
+```sh
+node SKILL/scripts/verify-moves.cjs RECORD 77 --nodes=50000000 --multipv=5
+```
+
+This is the difference between "second best" and "off a cliff", which a bare
+`loss` number cannot tell you. It marks the played line with `<-- played`.
+
+### 5. Render any line you quote (do not hand-translate USI)
+
+Before describing a variation in words, walk it with the tool:
+
+```sh
+node SKILL/scripts/show-pv.cjs RECORD --ply=77 --pv="4c2c 3d3e 3b2b 3a6d ..."
+```
+
+It replays the PV and prints, for every move: the side, the move in Japanese
+notation, the USI, and **both hands after that move**. Exit code is non-zero if
+the line could not be played to the end. Use its output verbatim in the report.
+
+### 6. Missed mates and wins
 
 In the JSON, look for entries with `missedMate: true` (engine saw a forced
 mate before the move and the move threw it away) or `scoreRawBefore` starting
@@ -57,10 +94,10 @@ with `mate`, or a high `evalBefore` combined with a large `loss`. Confirm the
 mate distance with verify-moves at a deep budget and report it ("you had
 mate-in-N with BESTMOVE instead of the played move").
 
-### 5. Build the hints
+### 7. Build the hints
 
-For each confirmed mistake, use `enginePv`, `sfenBefore`, and your own
-shogi knowledge to explain:
+For each confirmed mistake, use `enginePv`, the position from `show-position`,
+and your own shogi knowledge to explain:
 
 - what the engine's best move does and why the played move fails;
 - the pattern that was missed (exposed king, a dangerous drop square,
@@ -71,11 +108,9 @@ shogi knowledge to explain:
   check", "before capturing, check what the opponent gains after the
   forced recapture").
 
-Do not just dump the PV — translate it into a lesson. If the position around
-the mistake is unclear, reconstruct it from `sfenBefore` (standard SFEN:
-first rank = White's back rank; uppercase = Black's pieces).
+Do not just dump the PV — translate it into a lesson.
 
-### 6. Report
+### 8. Report
 
 Give: a one-paragraph game summary (who was better when, how it turned),
 then one section per major mistake (move number, original notation, eval
@@ -83,6 +118,29 @@ swing, engine's best move + key PV line, explanation, hint). Mention the
 result (win/loss/resignation move) if relevant. Rank by how much the mistake
 mattered, not just raw eval drop — a 500-point slip in an even game matters
 more than one in a lost position.
+
+## Notation rules (read these before writing any move in Japanese)
+
+Engines speak USI (`4c2c`, `B*7g`). Translating that by hand is the single
+most common source of wrong reviews. **Always take notation from
+`engineBestText`, `show-position`, or `show-pv`.** The traps:
+
+- **と is a promoted pawn, and nothing else.** A promoted rook is 龍, a
+  promoted bishop is 馬, a promoted knight is 圭, a promoted lance is 杏.
+  Writing "２三と" for a dragon move is flatly wrong.
+- **A bishop/rook only becomes 馬/龍 when the move promotes.** A bishop
+  moving *within* the board (e.g. 3一→6四) stays 角, because 6四 is outside
+  its promotion zone. Read the promotion flag off the position, not off vibes.
+- **A move that promotes is written 成** (４三飛成); a piece that is *already*
+  promoted keeps its promoted name (５四龍).
+- **Hands contain captured enemy pieces.** "Full set minus what is on the
+  board" is the wrong formula for a hand. Read the hand field (`show-position`)
+  or replay the line (`show-pv`).
+- **A capture changes hands immediately.** In a PV, a piece captured on move 3
+  can be *dropped* on move 7 — and it is the capturer who drops it. Never say
+  "the bishop he just won" without checking whose gold took it.
+- 81Dojo writes an already-promoted knight as 成桂; the standard short form is
+  圭. Both are correct; `show-pv` uses 圭.
 
 ## Caveats (important)
 
@@ -100,13 +158,21 @@ more than one in a lost position.
   number is "advantage lost", not "error size" in a vacuum.
 - A fresh engine process starts per run, but within a run the transposition
   table carries over between positions, so absolute evals shift slightly
-  with search order. This is why step 3 (verification) matters.
+  with search order. This is why the verification step matters.
 - verify-moves at depth 22+ can take minutes per chaotic position; run it
   with a generous timeout and only for the plies you need.
+- Evals in sharp positions with many hand pieces are noisy for *both* sides.
+  If the opponent shows equally huge "losses" in the same phase, say so in the
+  report rather than presenting the swing as precise.
 
 ## Inputs
 
 - `.kif` (KIF), `.ki2` (KI2), `.csa` (CSA V2/V3) files.
-- For a bare position the user pastes as SFEN, wrap it in a minimal KIF or
-  use the scripts' building blocks (`scripts/lib/review.cjs` exports
-  `parseRecord` and `startEngine`) if a custom check is needed.
+- Some export tools emit a slightly wrong from-square in a move (81Dojo has
+  done this once: `５二成桂(52)` where the piece stood on 5一). `parseRecord`
+  fails hard on such a record; the fix is to correct the from-square in the
+  `.kif` and re-run, after checking it makes the whole record legal.
+- For a bare position the user pastes as SFEN, use
+  `scripts/show-position.cjs --sfen=...`, or the scripts' building blocks
+  (`scripts/lib/review.cjs` exports `parseRecord` and `startEngine`; `scripts/lib/notation.cjs`
+  exports `positionOf`, `describeMove`, `renderPv`) if a custom check is needed.

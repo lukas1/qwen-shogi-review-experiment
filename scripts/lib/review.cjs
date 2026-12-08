@@ -80,21 +80,63 @@ async function startEngine() {
    * nodes, or hybrid). Returns { depth, cp, pv, bestmove }.
    */
   async function analyze(sfen, limits = {}) {
+    const a = await analyzeMulti(sfen, limits, 1);
+    return { ...a.lines[0], bestmove: a.bestmove };
+  }
+
+  /**
+   * Like analyze(), but returns the top `multipv` principal variations, ranked.
+   * Useful for telling "my move was second best" apart from "my move was off a
+   * cliff": the loss number alone cannot show what the alternatives were worth.
+   * Returns { lines: [{ rank, depth, cp, raw, pv }], bestmove }.
+   */
+  async function analyzeMulti(sfen, limits = {}, multipv = 3) {
     const goParts = [];
     if (limits.nodes) goParts.push(`nodes ${limits.nodes}`);
     if (limits.depth) goParts.push(`depth ${limits.depth}`);
-    if (goParts.length === 0) throw new Error("analyze: no search limit given");
+    if (goParts.length === 0) throw new Error("analyzeMulti: no search limit given");
+    // Only touch MultiPV when it differs from the engine default, so the common
+    // analyze() path sends no extra commands.
+    if (multipv > 1) send(`setoption name MultiPV value ${multipv}`);
     lines.length = 0;
     send(`position sfen ${sfen}`);
     send(`go ${goParts.join(" ")}`);
     await waitUntil((l) => l.startsWith("bestmove"));
     const infos = lines.filter((l) => l.startsWith("info"));
-    const best = deepestScore(infos);
+    const deepest = new Map();
+    for (const info of infos) {
+      const rank = Number(info.match(/multipv (\d+)/)?.[1] ?? 1);
+      const depth = Number(info.match(/ depth (\d+)/)?.[1] ?? 0);
+      const m = info.match(/ score (cp|mate) (-?\d+)/);
+      if (!m) continue;
+      const prev = deepest.get(rank);
+      if (!prev || depth > prev.depth) {
+        deepest.set(rank, {
+          rank,
+          depth,
+          ...scoreOf(m),
+          pv: info.split(" pv ")[1] ?? "",
+        });
+      }
+    }
     const bm = lines.find((l) => l.startsWith("bestmove"));
-    return { ...best, bestmove: bm.split(/\s+/)[1] };
+    // Leave MultiPV at 1 so a later analyze() in the same run is unaffected.
+    if (multipv > 1) send("setoption name MultiPV value 1");
+    const out = [...deepest.values()].sort((a, b) => a.rank - b.rank);
+    return { lines: out, bestmove: bm ? bm.split(/\s+/)[1] : null };
   }
 
-  return { engine, send, waitUntil, analyze, lines };
+  return { engine, send, waitUntil, analyze, analyzeMulti, lines };
+}
+
+/** Convert one `score <cp|mate> <n>` match into { cp, raw }. */
+function scoreOf(m) {
+  let cp = Number(m[2]);
+  if (m[1] === "mate") {
+    cp = Math.sign(cp) * (MATE_CP - (Math.abs(cp) - 1) * 10);
+    cp = Math.max(-MATE_CP, Math.min(MATE_CP, cp));
+  }
+  return { cp, raw: `${m[1]} ${m[2]}` };
 }
 
 /** Pick the deepest info line with a score; convert mate to capped cp. */
@@ -105,15 +147,10 @@ function deepestScore(infos) {
     const m = info.match(/ score (cp|mate) (-?\d+)/);
     if (!m) continue;
     if (!best || depth > best.depth) {
-      let cp = Number(m[2]);
-      if (m[1] === "mate") {
-        cp = Math.sign(cp) * (MATE_CP - (Math.abs(cp) - 1) * 10);
-        cp = Math.max(-MATE_CP, Math.min(MATE_CP, cp));
-      }
-      best = { depth, cp, pv: info.split(" pv ")[1] ?? "", raw: `${m[1]} ${m[2]}` };
+      best = { depth, ...scoreOf(m), pv: info.split(" pv ")[1] ?? "" };
     }
   }
   return best ?? { depth: 0, cp: 0, pv: "", raw: "?" };
 }
 
-module.exports = { parseRecord, startEngine, deepestScore, MATE_CP };
+module.exports = { parseRecord, startEngine, deepestScore, scoreOf, MATE_CP };

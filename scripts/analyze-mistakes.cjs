@@ -27,6 +27,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { parseRecord, startEngine } = require("./lib/review.cjs");
+const { positionOf, describeMove } = require("./lib/notation.cjs");
 
 const args = process.argv.slice(2);
 let RECORD;
@@ -68,6 +69,13 @@ async function main() {
 
   const { engine, analyze } = await startEngine();
   const results = [];
+  // Positions are built lazily and cached, so the notation lookup never
+  // re-parses an SFEN it has already seen.
+  const posCache = new Map();
+  const posOf = (sfen) => {
+    if (!posCache.has(sfen)) posCache.set(sfen, positionOf(sfen));
+    return posCache.get(sfen);
+  };
   for (let i = 0; i < sfens.length; i++) {
     const a = await analyze(sfens[i], LIMITS);
     results.push({ ply: nodePlies[i] ?? null, move: moves[i] ?? null, kif: kifTexts[i] ?? null, sfen: sfens[i], scoreRaw: a.raw, ...a });
@@ -100,6 +108,9 @@ async function main() {
       scoreRawAfter: after.scoreRaw,
       loss: before.cp + after.cp,
       engineBest: before.bestmove,
+      engineBestText: before.bestmove
+        ? describeMove(posOf(before.sfen), before.bestmove)?.text ?? null
+        : null,
       enginePv: before.pv,
       suspect,
       missedMate,
